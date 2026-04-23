@@ -238,7 +238,8 @@ void bsp_free(BSPNode* node) {
 
 } // anonymous
 
-LoadedLevel generate_procedural_level(int width, int height, int difficulty) {
+LoadedLevel generate_procedural_level(int width, int height, int difficulty,
+                                      LevelTheme theme, bool is_boss) {
     LoadedLevel level;
     level.map.width = width;
     level.map.height = height;
@@ -277,54 +278,231 @@ LoadedLevel generate_procedural_level(int width, int height, int difficulty) {
     int ey = last->room_y + last->room_h / 2;
     level.map.tiles[ey * width + ex] = TileType::Extraction;
 
-    // Sprinkle hazards
+    // Place doors at corridor/room transitions (scan for floor tiles adjacent to walls)
+    for (int y = 2; y < height - 2; ++y) {
+        for (int x = 2; x < width - 2; ++x) {
+            if (level.map.tiles[y * width + x] != TileType::Floor) continue;
+            // Check if this is a narrow passage (walls on 2 opposite sides, floor on other 2)
+            bool wall_ns = (level.map.tiles[(y-1) * width + x] == TileType::Wall &&
+                           level.map.tiles[(y+1) * width + x] == TileType::Wall);
+            bool floor_ew = (level.map.tiles[y * width + (x-1)] == TileType::Floor &&
+                            level.map.tiles[y * width + (x+1)] == TileType::Floor);
+            bool wall_ew = (level.map.tiles[y * width + (x-1)] == TileType::Wall &&
+                           level.map.tiles[y * width + (x+1)] == TileType::Wall);
+            bool floor_ns = (level.map.tiles[(y-1) * width + x] == TileType::Floor &&
+                            level.map.tiles[(y+1) * width + x] == TileType::Floor);
+
+            if ((wall_ns && floor_ew) || (wall_ew && floor_ns)) {
+                if (std::rand() % 3 == 0)  // 33% chance of door at chokepoint
+                    level.map.tiles[y * width + x] = TileType::Door;
+            }
+        }
+    }
+
+    // Sprinkle room features
     for (auto* room : rooms) {
-        if (std::rand() % 4 == 0) {
-            int hx = room->room_x + std::rand() % room->room_w;
-            int hy = room->room_y + std::rand() % room->room_h;
-            if (level.map.tiles[hy * width + hx] == TileType::Floor)
-                level.map.tiles[hy * width + hx] = TileType::HazardElectric;
-        }
-        // Cover objects
+        // Hazards
         if (std::rand() % 3 == 0) {
-            int cx = room->room_x + std::rand() % room->room_w;
-            int cy = room->room_y + std::rand() % room->room_h;
-            if (level.map.tiles[cy * width + cx] == TileType::Floor)
-                level.map.tiles[cy * width + cx] = TileType::CoverLow;
+            int count = 1 + std::rand() % 3;
+            for (int i = 0; i < count; ++i) {
+                int hx = room->room_x + std::rand() % room->room_w;
+                int hy = room->room_y + std::rand() % room->room_h;
+                if (level.map.tiles[hy * width + hx] == TileType::Floor)
+                    level.map.tiles[hy * width + hx] = TileType::HazardElectric;
+            }
         }
-        // Terminals
-        if (std::rand() % 5 == 0) {
+        // Cover objects (multiple per room)
+        if (std::rand() % 2 == 0) {
+            int count = 1 + std::rand() % 3;
+            for (int i = 0; i < count; ++i) {
+                int cx = room->room_x + std::rand() % room->room_w;
+                int cy = room->room_y + std::rand() % room->room_h;
+                if (level.map.tiles[cy * width + cx] == TileType::Floor)
+                    level.map.tiles[cy * width + cx] =
+                        (std::rand() % 3 == 0) ? TileType::CoverHigh : TileType::CoverLow;
+            }
+        }
+        // Terminals (against walls)
+        if (std::rand() % 3 == 0) {
             int tx = room->room_x;
             int ty = room->room_y + room->room_h / 2;
             if (tx > 0 && level.map.tiles[ty * width + tx] == TileType::Floor)
                 level.map.tiles[ty * width + tx] = TileType::Terminal;
         }
+        // Vents (shortcuts between rooms)
+        if (std::rand() % 5 == 0) {
+            int vx = room->room_x + room->room_w - 1;
+            int vy = room->room_y + std::rand() % room->room_h;
+            if (vx < width - 1 && level.map.tiles[vy * width + vx] == TileType::Floor)
+                level.map.tiles[vy * width + vx] = TileType::Vent;
+        }
     }
 
-    // Spawn enemies based on difficulty
-    int enemy_count = 2 + difficulty;  // Less enemies, especially early on
-    rpg::EnemyType enemy_pool[] = {
-        rpg::EnemyType::SentinelDrone, rpg::EnemyType::GangBanger,
-        rpg::EnemyType::CorpSoldier, rpg::EnemyType::CorpElite,
-        rpg::EnemyType::CyberPsycho, rpg::EnemyType::BountyHunter,
-        rpg::EnemyType::TurretBot, rpg::EnemyType::Netrunner,
-    };
-    int pool_max = std::min(3 + difficulty, 8);
+    // Spawn enemies — proportional zone-based formula
+    // zone_lv 0-9 progression within each zone
+    int zone_idx = (difficulty - 1) / 10;
+    int zone_lv  = (difficulty - 1) % 10;
+    bool is_zone_boss  = (difficulty % 10 == 0) && (difficulty != 100);
+    bool is_final_boss_lv = (difficulty == 100);
 
-    for (int i = 0; i < enemy_count && rooms.size() > 1; ++i) {
-        auto* room = rooms[1 + std::rand() % (rooms.size() - 1)];
+    // Base count grows 1 per zone; late zone_levels add 1 extra
+    int enemy_count = 3 + zone_idx + (zone_lv >= 6 ? 1 : 0)
+                    + (is_boss ? 1 : 0)
+                    + (is_zone_boss ? 1 : 0)
+                    + (is_final_boss_lv ? 3 : 0);
+    if (enemy_count > 12) enemy_count = 12;
+
+    rpg::EnemyType themed_pool[4];
+    switch (theme) {
+        case LevelTheme::Street:
+            themed_pool[0] = rpg::EnemyType::GangBanger;
+            themed_pool[1] = rpg::EnemyType::GangBanger;
+            themed_pool[2] = rpg::EnemyType::SentinelDrone;
+            themed_pool[3] = rpg::EnemyType::CyberPsycho;
+            break;
+        case LevelTheme::Slums:
+            themed_pool[0] = rpg::EnemyType::GangBanger;
+            themed_pool[1] = rpg::EnemyType::SentinelDrone;
+            themed_pool[2] = rpg::EnemyType::CyberPsycho;
+            themed_pool[3] = rpg::EnemyType::Netrunner;
+            break;
+        case LevelTheme::CorpLobby:
+            themed_pool[0] = rpg::EnemyType::CorpSoldier;
+            themed_pool[1] = rpg::EnemyType::CorpSoldier;
+            themed_pool[2] = rpg::EnemyType::SentinelDrone;
+            themed_pool[3] = rpg::EnemyType::Netrunner;
+            break;
+        case LevelTheme::CorpOffice:
+            themed_pool[0] = rpg::EnemyType::CorpSoldier;
+            themed_pool[1] = rpg::EnemyType::CorpElite;
+            themed_pool[2] = rpg::EnemyType::Netrunner;
+            themed_pool[3] = rpg::EnemyType::BountyHunter;
+            break;
+        case LevelTheme::ServerFarm:
+            themed_pool[0] = rpg::EnemyType::TurretBot;
+            themed_pool[1] = rpg::EnemyType::TurretBot;
+            themed_pool[2] = rpg::EnemyType::Netrunner;
+            themed_pool[3] = rpg::EnemyType::CorpSoldier;
+            break;
+        case LevelTheme::Sewer:
+            themed_pool[0] = rpg::EnemyType::GangBanger;
+            themed_pool[1] = rpg::EnemyType::CyberPsycho;
+            themed_pool[2] = rpg::EnemyType::SentinelDrone;
+            themed_pool[3] = rpg::EnemyType::TurretBot;
+            break;
+        case LevelTheme::Military:
+            themed_pool[0] = rpg::EnemyType::CorpElite;
+            themed_pool[1] = rpg::EnemyType::CorpElite;
+            themed_pool[2] = rpg::EnemyType::BountyHunter;
+            themed_pool[3] = rpg::EnemyType::TurretBot;
+            break;
+        case LevelTheme::BioLab:
+            themed_pool[0] = rpg::EnemyType::CyberPsycho;
+            themed_pool[1] = rpg::EnemyType::CyberPsycho;
+            themed_pool[2] = rpg::EnemyType::Netrunner;
+            themed_pool[3] = rpg::EnemyType::CorpElite;
+            break;
+        case LevelTheme::DeepGrid:
+            themed_pool[0] = rpg::EnemyType::BountyHunter;
+            themed_pool[1] = rpg::EnemyType::CorpElite;
+            themed_pool[2] = rpg::EnemyType::CyberPsycho;
+            themed_pool[3] = rpg::EnemyType::Netrunner;
+            break;
+        case LevelTheme::Core:
+        default:
+            themed_pool[0] = rpg::EnemyType::CorpElite;
+            themed_pool[1] = rpg::EnemyType::CorpElite;
+            themed_pool[2] = rpg::EnemyType::BountyHunter;
+            themed_pool[3] = rpg::EnemyType::CyberPsycho;
+            break;
+    }
+
+    // Skip the last room if it's a boss level (reserved for boss)
+    int spawn_rooms_max = static_cast<int>(rooms.size()) - 1;
+    if (is_boss && spawn_rooms_max > 1) --spawn_rooms_max;
+
+    for (int i = 0; i < enemy_count && spawn_rooms_max > 0; ++i) {
+        auto* room = rooms[1 + std::rand() % spawn_rooms_max];
         int ex2 = room->room_x + 1 + std::rand() % std::max(1, room->room_w - 2);
         int ey2 = room->room_y + 1 + std::rand() % std::max(1, room->room_h - 2);
-        auto etype = enemy_pool[std::rand() % pool_max];
+        auto etype = themed_pool[std::rand() % 4];
         const auto& arch = rpg::enemy_archetype(etype);
+        int scaled_hp = static_cast<int>(arch.hp * (1.0f + zone_idx * 0.40f + zone_lv * 0.05f));
         level.enemies.push_back({
             .type = etype,
             .position = {ex2, ey2},
-            .current_hp = arch.hp,
+            .current_hp = scaled_hp,
             .attack_cooldown = 0,
             .alive = true,
             .alert = false,
+            .is_boss = false,
         });
+    }
+
+    // Boss room: last room — HP tier depends on boss type
+    if (is_boss && rooms.size() >= 2) {
+        auto* boss_room = rooms.back();
+        int bx = boss_room->room_x + boss_room->room_w / 2;
+        int by = boss_room->room_y + boss_room->room_h / 2;
+
+        // Boss type varies per zone
+        rpg::EnemyType boss_type;
+        switch (theme) {
+            case LevelTheme::CorpLobby:
+            case LevelTheme::CorpOffice: boss_type = rpg::EnemyType::CorpElite;     break;
+            case LevelTheme::Military:
+            case LevelTheme::DeepGrid:
+            case LevelTheme::Core:       boss_type = rpg::EnemyType::BountyHunter;  break;
+            case LevelTheme::ServerFarm:
+            case LevelTheme::Sewer:      boss_type = rpg::EnemyType::TurretBot;     break;
+            default:                     boss_type = rpg::EnemyType::CyberPsycho;   break;
+        }
+        const auto& barch = rpg::enemy_archetype(boss_type);
+
+        int boss_hp;
+        if (is_final_boss_lv) {
+            // Level 100 — unkillable wall of HP
+            boss_hp = static_cast<int>(barch.hp * 30.0f);
+        } else if (is_zone_boss) {
+            // Zone boss (lvl 10,20,...90): scales steeply per zone
+            boss_hp = static_cast<int>(barch.hp * (5.0f + zone_idx * 1.5f));
+        } else {
+            // Mini-boss (lvl 5,15,...95): moderate per-zone scaling
+            boss_hp = static_cast<int>(barch.hp * (2.5f + zone_idx * 0.5f));
+        }
+
+        level.enemies.push_back({
+            .type = boss_type,
+            .position = {bx, by},
+            .current_hp = boss_hp,
+            .attack_cooldown = 0,
+            .alive = true,
+            .alert = true,
+            .is_boss = true,
+            .max_hp_at_spawn = boss_hp,
+        });
+
+        // Zone bosses get 2 alert guards flanking them
+        if ((is_zone_boss || is_final_boss_lv) && boss_room->room_w >= 4) {
+            auto guard_type = themed_pool[0];
+            const auto& garch = rpg::enemy_archetype(guard_type);
+            int guard_hp = static_cast<int>(garch.hp * (1.5f + zone_idx * 0.3f));
+            for (int g = -1; g <= 1; g += 2) {
+                int gx = bx + g * 2;
+                int gy = by;
+                if (gx >= 0 && gx < width && level.map.tiles[gy * width + gx] == TileType::Floor) {
+                    level.enemies.push_back({
+                        .type = guard_type,
+                        .position = {gx, gy},
+                        .current_hp = guard_hp,
+                        .attack_cooldown = 0,
+                        .alive = true,
+                        .alert = true,
+                        .is_boss = false,
+                    });
+                }
+            }
+        }
     }
 
     // Spawn pickups

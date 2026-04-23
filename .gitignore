@@ -1,5 +1,8 @@
 build/
+build-win64/
 *.o
 *.a
 compile_commands.json
 .cache/
+.claude/
+CMakeLists.txt.bak

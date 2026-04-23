@@ -17,6 +17,8 @@ struct LoadedLevel {
 LoadedLevel load_level_from_file(const std::string& path);
 
 /// Generate a procedural cyberpunk level using BSP
-LoadedLevel generate_procedural_level(int width, int height, int difficulty);
+LoadedLevel generate_procedural_level(int width, int height, int difficulty,
+                                      LevelTheme theme = LevelTheme::Street,
+                                      bool is_boss = false);
 
 }  // namespace cp2027::game

@@ -1,56 +1,103 @@
 # Build — Cyberpunk 2027
 
-## Linux (Arch/Ubuntu/Fedora)
+## Sur cette VM (ubuntu-compil, user `teams`)
+
+Toutes les commandes nécessitent `sudo` (repo appartient à `home`).
+
+### Linux
 
 ```bash
-# Installer les dependances
-# Arch:   sudo pacman -S sdl2 sdl2_ttf cmake
-# Ubuntu: sudo apt install libsdl2-dev libsdl2-ttf-dev cmake g++
-# Fedora: sudo dnf install SDL2-devel SDL2_ttf-devel cmake gcc-c++
-
-# Compiler
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
-cmake --build build -j$(nproc)
-
-# Lancer
-cd build && ./cyberpunk2027
+sudo cmake -S /home/home/cyberpunk-2027 \
+           -B /home/home/cyberpunk-2027/build \
+           -DCMAKE_BUILD_TYPE=Release
+sudo make -C /home/home/cyberpunk-2027/build -j$(nproc)
 ```
 
-## Windows (Visual Studio 2022 + vcpkg)
+Binaire : `/home/home/cyberpunk-2027/build/cyberpunk2027`
+Assets copiés automatiquement dans le dossier build par CMake.
 
-```powershell
-# 1. Installer vcpkg (une seule fois)
-git clone https://github.com/Microsoft/vcpkg.git C:\vcpkg
-C:\vcpkg\bootstrap-vcpkg.bat
-# Ajouter C:\vcpkg au PATH et definir VCPKG_ROOT=C:\vcpkg
+### Windows (cross-compile mingw-w64)
 
-# 2. Installer SDL2 via vcpkg
-vcpkg install sdl2 sdl2-ttf --triplet=x64-windows
+Les SDK SDL2 mingw sont dans `/tmp/sdl2-win/` — à retélécharger si le serveur a redémarré :
 
-# 3. Compiler le projet
-cmake -S . -B build -DCMAKE_TOOLCHAIN_FILE=C:/vcpkg/scripts/buildsystems/vcpkg.cmake
-cmake --build build --config Release
+```bash
+# SDL2 2.30.11
+wget -q https://github.com/libsdl-org/SDL/releases/download/release-2.30.11/SDL2-devel-2.30.11-mingw.tar.gz \
+     -O /tmp/SDL2-devel-2.30.11-mingw.tar.gz
+# SDL2_ttf 2.22.0
+wget -q https://github.com/libsdl-org/SDL_ttf/releases/download/release-2.22.0/SDL2_ttf-devel-2.22.0-mingw.tar.gz \
+     -O /tmp/SDL2_ttf-devel-2.22.0-mingw.tar.gz
+# SDL2_image 2.8.4
+wget -q https://github.com/libsdl-org/SDL_image/releases/download/release-2.8.4/SDL2_image-devel-2.8.4-mingw.tar.gz \
+     -O /tmp/SDL2_image-devel-2.8.4-mingw.tar.gz
 
-# 4. Lancer
-cd build\Release
-cyberpunk2027.exe
+mkdir -p /tmp/sdl2-win
+tar xf /tmp/SDL2-devel-2.30.11-mingw.tar.gz   -C /tmp/sdl2-win
+tar xf /tmp/SDL2_ttf-devel-2.22.0-mingw.tar.gz -C /tmp/sdl2-win
+tar xf /tmp/SDL2_image-devel-2.8.4-mingw.tar.gz -C /tmp/sdl2-win
 ```
 
-## Windows (alternative CMake GUI)
+Compilation :
 
-1. Ouvrir CMake GUI
-2. Source = dossier du projet, Build = `build/`
-3. Ajouter variable `CMAKE_TOOLCHAIN_FILE` = `C:/vcpkg/scripts/buildsystems/vcpkg.cmake`
-4. Configure > Generate > Open Project (Visual Studio)
-5. Build > Run
+```bash
+sudo cmake -S /home/home/cyberpunk-2027 \
+           -B /home/home/cyberpunk-2027/build-win64 \
+           -DCMAKE_TOOLCHAIN_FILE=/home/home/cyberpunk-2027/cmake/toolchain-mingw64.cmake \
+           -DCMAKE_BUILD_TYPE=Release \
+           "-DCMAKE_PREFIX_PATH=/tmp/sdl2-win/SDL2-2.30.11/x86_64-w64-mingw32;\
+/tmp/sdl2-win/SDL2_ttf-2.22.0/x86_64-w64-mingw32;\
+/tmp/sdl2-win/SDL2_image-2.8.4/x86_64-w64-mingw32"
+sudo make -C /home/home/cyberpunk-2027/build-win64 -j$(nproc)
+```
 
-## Controles
+Le runtime MinGW est lié statiquement (`-static-libgcc -static-libstdc++`) → le zip ne nécessite pas de DLLs MinGW.
+
+### Tests
+
+```bash
+cd /home/home/cyberpunk-2027/build && sudo ctest --output-on-failure
+```
+
+---
+
+## Release (procédure complète)
+
+```bash
+VER="0.14"
+RDIR="/mnt/projets/release"
+
+# Vérifier que Samba est monté
+ls /mnt/projets/ || sudo mount -t cifs //10.70.0.11/projets /mnt/projets \
+  -o username=projets-smb,password=A5c8jfIPuPR2gLPAKLDy,vers=2.1,sec=ntlmssp,uid=1001,gid=1001
+
+# Zip Linux
+cd /home/home/cyberpunk-2027/build
+sudo zip -r "$RDIR/cyberpunk2027-beta-${VER}-linux.zip" cyberpunk2027 assets/
+
+# Zip Windows (avec DLLs SDL2)
+cd /home/home/cyberpunk-2027/build-win64
+sudo zip -r "$RDIR/cyberpunk2027-beta-${VER}-win64.zip" cyberpunk2027.exe assets/ \
+  /tmp/sdl2-win/SDL2-2.30.11/x86_64-w64-mingw32/bin/SDL2.dll \
+  /tmp/sdl2-win/SDL2_ttf-2.22.0/x86_64-w64-mingw32/bin/SDL2_ttf.dll \
+  /tmp/sdl2-win/SDL2_image-2.8.4/x86_64-w64-mingw32/bin/SDL2_image.dll
+
+# Archive source
+cd /home/home
+sudo tar czf "$RDIR/cyberpunk2027-beta-${VER}-src.tar.gz" \
+  --exclude=cyberpunk-2027/build --exclude=cyberpunk-2027/build-win64 \
+  cyberpunk-2027/
+```
+
+---
+
+## Contrôles (en jeu)
 
 | Touche | Action |
 |--------|--------|
-| Fleches / ZQSD | Se deplacer |
+| Flèches / ZQSD | Se déplacer |
 | Espace | Attaquer |
 | Tab | Changer d'arme |
-| Entree | Valider / Demarrer |
+| Entrée | Valider / Démarrer |
 | R | Recommencer |
-| Echap | Quitter |
+| M | Meta Shop |
+| ESC | Menu pause |
